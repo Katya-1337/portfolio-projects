@@ -1,0 +1,126 @@
+#pragma once
+
+#include "geo.h"
+#include "svg.h"
+#include "domain.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <optional>
+#include <vector>
+#include <unordered_map>
+#include <string>
+
+using Color = svg::Color;
+
+struct RenderSettings {
+    double width;
+    double height;
+    double padding;
+    double line_width;
+    double stop_radius;
+    int bus_label_font_size;
+    std::vector<double> bus_label_offset;
+    int stop_label_font_size;
+    std::vector<double> stop_label_offset = { 7.0, -3.0 };
+    Color underlayer_color;
+    double underlayer_width;
+    std::vector<Color> color_palette;
+};
+
+inline const double EPSILON = 1e-6;
+inline bool IsZero(double value) {
+    return std::abs(value) < EPSILON;
+}
+
+class SphereProjector {
+public:
+    // points_begin и points_end задают начало и конец интервала элементов geo::Coordinates
+    template <typename PointInputIt>
+    SphereProjector(PointInputIt points_begin, PointInputIt points_end,
+        double max_width, double max_height, double padding)
+        : padding_(padding) //
+    {
+        // Если точки поверхности сферы не заданы, вычислять нечего
+        if (points_begin == points_end) {
+            return;
+        }
+
+        // Находим точки с минимальной и максимальной долготой
+        const auto [left_it, right_it] = std::minmax_element(
+            points_begin, points_end,
+            [](auto lhs, auto rhs) { return lhs.lng < rhs.lng; });
+        min_lon_ = left_it->lng;
+        const double max_lon = right_it->lng;
+
+        // Находим точки с минимальной и максимальной широтой
+        const auto [bottom_it, top_it] = std::minmax_element(
+            points_begin, points_end,
+            [](auto lhs, auto rhs) { return lhs.lat < rhs.lat; });
+        const double min_lat = bottom_it->lat;
+        max_lat_ = top_it->lat;
+
+        // Вычисляем коэффициент масштабирования вдоль координаты x
+        std::optional<double> width_zoom;
+        if (!IsZero(max_lon - min_lon_)) {
+            width_zoom = (max_width - 2 * padding) / (max_lon - min_lon_);
+        }
+
+        // Вычисляем коэффициент масштабирования вдоль координаты y
+        std::optional<double> height_zoom;
+        if (!IsZero(max_lat_ - min_lat)) {
+            height_zoom = (max_height - 2 * padding) / (max_lat_ - min_lat);
+        }
+
+        if (width_zoom && height_zoom) {
+            // Коэффициенты масштабирования по ширине и высоте ненулевые,
+            // берём минимальный из них
+            zoom_coeff_ = std::min(*width_zoom, *height_zoom);
+        }
+        else if (width_zoom) {
+            // Коэффициент масштабирования по ширине ненулевой, используем его
+            zoom_coeff_ = *width_zoom;
+        }
+        else if (height_zoom) {
+            // Коэффициент масштабирования по высоте ненулевой, используем его
+            zoom_coeff_ = *height_zoom;
+        }
+    }
+
+    // Проецирует широту и долготу в координаты внутри SVG-изображения
+    svg::Point operator()(geo::Coordinates coords) const {
+        return {
+            (coords.lng - min_lon_) * zoom_coeff_ + padding_,
+            (max_lat_ - coords.lat) * zoom_coeff_ + padding_
+        };
+    }
+
+private:
+    double padding_;
+    double min_lon_ = 0;
+    double max_lat_ = 0;
+    double zoom_coeff_ = 0;
+};
+
+class MapRenderer {
+public:
+    MapRenderer(const RenderSettings& settings = RenderSettings{}) : settings_(settings) {}
+
+    void RenderMap(std::ostream& out, const std::vector<const Bus*>& buses) const;
+
+private:
+    // Создает карту цветов для всех маршрутов
+    std::unordered_map<const Bus*, Color> BuildColorMap(std::vector<const Bus*> buses) const;
+    void RenderBusNames(svg::Document& doc, std::vector<const Bus*>& sorted_buses, std::unordered_map<const Bus*, Color>& bus_color_map, const SphereProjector& projector) const;
+    void AddStop(svg::Document& doc, const SphereProjector& projector, const Stop* stop) const;
+    void AddBusRoute(svg::Document& doc, svg::Polyline& bus_polyline, Color& bus_color) const;
+    void CreateBothBusNameAndBackground(svg::Text& text, svg::Point& screen_coord, std::string& bus_name) const;
+    void CreateBothStopNameAndBackground(svg::Text& text, const Stop* stop, const SphereProjector& projector) const;
+    void AddStopName(svg::Document& doc, svg::Text& stop_name) const;
+    void AddRouteName(svg::Document& doc, svg::Text& route_name, Color& bus_color) const;
+    void AddBackground(svg::Document& doc, svg::Text& background) const;
+    svg::Polyline CreatePolyline(const Bus* bus, const SphereProjector& projector) const;
+
+    RenderSettings settings_;
+};
